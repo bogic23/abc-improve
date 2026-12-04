@@ -17,6 +17,12 @@ html.dark {
     scroll-behavior: smooth;
   }
 
+  @media (max-width: 639px) {
+    html {
+      font-size: 14px;
+    }
+  }
+
   body {
     @apply bg-gray-50 text-gray-900 antialiased;
   }

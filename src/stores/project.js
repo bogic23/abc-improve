@@ -181,6 +181,7 @@ export const useProjectStore = defineStore('project', () => {
         projectId: task.projectId,
         title: task.title.trim(),
         description: task.description?.trim() || '',
+        notes: task.notes?.trim() || '',
         status: 'todo',
         progress: 0,
         priority: task.priority || 'medium',

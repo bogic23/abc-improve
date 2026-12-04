@@ -38,6 +38,9 @@ service cloud.firestore {
         && request.resource.data.title.size() <= 160
         && request.resource.data.description is string
         && request.resource.data.description.size() <= 2000
+        && (!('notes' in request.resource.data)
+          || (request.resource.data.notes is string
+            && request.resource.data.notes.size() <= 2000))
         && request.resource.data.projectId is string
         && request.resource.data.status in ['todo', 'in-progress', 'done']
         && request.resource.data.priority in ['low', 'medium', 'high']
@@ -156,6 +159,7 @@ service cloud.firestore {
           'projectId',
           'title',
           'description',
+          'notes',
           'status',
           'progress',
           'priority',
@@ -175,6 +179,7 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'title',
           'description',
+          'notes',
           'status',
           'progress',
           'priority',

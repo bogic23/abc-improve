@@ -32,6 +32,7 @@ import {
   GripVertical,
   CalendarDays,
   Pencil,
+  FileText,
 } from 'lucide-vue-next'
 
 const route = useRoute()
@@ -51,12 +52,15 @@ const tasksByColumn = computed(() => {
 })
 
 const isTaskModalOpen = ref(false)
-const newTask = ref({ title: '', priority: 'medium' })
+const newTask = ref({ title: '', notes: '', priority: 'medium' })
 const draggingTaskId = ref(null)
 const dragOverColumn = ref(null)
 const progressDrafts = reactive({})
 const taskSyncNotice = ref('')
 const isAddingTask = ref(false)
+const activeNoteTaskId = ref(null)
+const noteDraft = ref('')
+const isSavingNote = ref(false)
 const dueDateEditorId = ref(null)
 const dueDateDraft = ref('')
 const isSyncingDueDate = ref(false)
@@ -75,7 +79,7 @@ async function handleAddTask() {
     }
 
     isTaskModalOpen.value = false
-    newTask.value = { title: '', priority: 'medium' }
+    newTask.value = { title: '', notes: '', priority: 'medium' }
   } catch (error) {
     taskSyncNotice.value = `Task was not saved: ${error.message}`
   } finally {
@@ -171,8 +175,98 @@ async function handleDeleteTask(task) {
 }
 
 function openTaskModal() {
-  newTask.value = { title: '', priority: 'medium' }
+  newTask.value = { title: '', notes: '', priority: 'medium' }
   isTaskModalOpen.value = true
+}
+
+function startNoteEdit(task) {
+  taskSyncNotice.value = ''
+  activeNoteTaskId.value = task.id
+  noteDraft.value = task.notes || ''
+}
+
+function cancelNoteEdit() {
+  activeNoteTaskId.value = null
+  noteDraft.value = ''
+}
+
+async function saveTaskNote(task) {
+  if (isSavingNote.value) return
+  isSavingNote.value = true
+  taskSyncNotice.value = ''
+  const saved = await store.updateTask(task.id, { notes: noteDraft.value.trim() })
+  if (saved) {
+    cancelNoteEdit()
+  } else {
+    taskSyncNotice.value = `Note was not saved: ${store.error}`
+  }
+  isSavingNote.value = false
+}
+
+function parseNoteLinks(text) {
+  const parts = []
+  const urlPattern = /(https?:\/\/|www\.)[^\s<>"']+/gi
+  let cursor = 0
+  let match
+
+  while ((match = urlPattern.exec(text)) !== null) {
+    let displayUrl = match[0].replace(/[.,!?;:]+$/, '')
+    while (
+      displayUrl.endsWith(')') &&
+      (displayUrl.match(/\(/g) || []).length < (displayUrl.match(/\)/g) || []).length
+    ) {
+      displayUrl = displayUrl.slice(0, -1)
+    }
+
+    if (!displayUrl) continue
+    if (match.index > cursor) parts.push({ text: text.slice(cursor, match.index) })
+
+    const url = /^www\./i.test(displayUrl) ? `https://${displayUrl}` : displayUrl
+    try {
+      const parsedUrl = new URL(url)
+      parts.push({
+        text: displayUrl,
+        href: ['http:', 'https:'].includes(parsedUrl.protocol) ? parsedUrl.href : null,
+      })
+    } catch {
+      parts.push({ text: displayUrl })
+    }
+
+    cursor = match.index + displayUrl.length
+  }
+
+  if (cursor < text.length) parts.push({ text: text.slice(cursor) })
+  return parts.length ? parts : [{ text }]
+}
+
+function formatTaskNote(note) {
+  const blocks = []
+  let listBlock = null
+
+  String(note || '')
+    .split(/\r?\n/)
+    .forEach((rawLine, index) => {
+      const line = rawLine.trim()
+      if (!line) {
+        listBlock = null
+        return
+      }
+
+      const bullet = line.match(/^[-*]\s+(.+)$/)
+      if (bullet) {
+        if (!listBlock) {
+          listBlock = { id: `list-${index}`, type: 'list', items: [] }
+          blocks.push(listBlock)
+        }
+        listBlock.items.push({ id: index, parts: parseNoteLinks(bullet[1]) })
+        return
+      }
+
+      listBlock = null
+      blocks.push({ id: `paragraph-${index}`, type: 'paragraph', parts: parseNoteLinks(line) })
+    })
+
+  return blocks
 }
 
 function displayProgress(task) {
@@ -496,6 +590,140 @@ function isOverdue(task) {
 
               </div>
 
+              <!-- Task notes -->
+              <section
+                class="mx-3.5 mb-3 rounded-xl border p-3.5"
+                :class="
+                  task.notes
+                    ? 'border-amber-200 bg-amber-50'
+                    : 'border-gray-200 bg-gray-50/60'
+                "
+              >
+                <div class="flex items-start gap-3">
+                  <div
+                    class="mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg"
+                    :class="
+                      task.notes ? 'bg-amber-100 text-amber-700' : 'bg-white text-gray-500'
+                    "
+                  >
+                    <FileText class="h-4 w-4" />
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <p class="text-xs font-semibold uppercase tracking-wide text-amber-700">
+                      Task note
+                    </p>
+                    <div
+                      v-if="task.notes && activeNoteTaskId !== task.id"
+                      class="mt-2 space-y-2.5 break-words text-sm leading-6 text-gray-700"
+                    >
+                      <template v-for="block in formatTaskNote(task.notes)" :key="block.id">
+                        <ul
+                          v-if="block.type === 'list'"
+                          class="list-disc space-y-1 pl-5 marker:text-amber-600"
+                        >
+                          <li
+                            v-for="item in block.items"
+                            :key="item.id"
+                            class="whitespace-pre-wrap break-words pl-1"
+                          >
+                            <template v-for="(part, index) in item.parts" :key="index">
+                              <a
+                                v-if="part.href"
+                                :href="part.href"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                class="break-all font-medium text-brand underline decoration-brand/40 underline-offset-2 hover:decoration-brand"
+                              >{{ part.text }}</a>
+                              <span v-else>{{ part.text }}</span>
+                            </template>
+                          </li>
+                        </ul>
+                        <p
+                          v-else
+                          class="whitespace-pre-wrap break-words"
+                        >
+                          <template v-for="(part, index) in block.parts" :key="index">
+                            <a
+                              v-if="part.href"
+                              :href="part.href"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              class="break-all font-medium text-brand underline decoration-brand/40 underline-offset-2 hover:decoration-brand"
+                            >{{ part.text }}</a>
+                            <span v-else>{{ part.text }}</span>
+                          </template>
+                        </p>
+                      </template>
+                    </div>
+                    <p
+                      v-else-if="activeNoteTaskId !== task.id"
+                      class="mt-1 text-xs leading-5 text-gray-500"
+                    >
+                      Keep reminders and useful details with this task.
+                    </p>
+                  </div>
+                  <button
+                    v-if="activeNoteTaskId !== task.id"
+                    type="button"
+                    @click="startNoteEdit(task)"
+                    :aria-label="
+                      task.notes ? `Edit note for ${task.title}` : `Add note to ${task.title}`
+                    "
+                    class="inline-flex min-h-8 flex-shrink-0 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-semibold text-gray-700 shadow-sm transition hover:border-brand/30 hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30"
+                  >
+                    <Pencil v-if="task.notes" class="h-3.5 w-3.5" />
+                    <Plus v-else class="h-3.5 w-3.5" />
+                    {{ task.notes ? 'Edit' : 'Add note' }}
+                  </button>
+                </div>
+
+                <div
+                  v-if="activeNoteTaskId === task.id"
+                  class="mt-3 border-t border-amber-200 pt-3"
+                >
+                  <label
+                    class="mb-1.5 block text-xs font-semibold text-gray-700"
+                    :for="`task-note-${task.id}`"
+                  >
+                    Edit task note
+                  </label>
+                  <textarea
+                    :id="`task-note-${task.id}`"
+                    v-model="noteDraft"
+                    maxlength="2000"
+                    rows="4"
+                    placeholder="Add reminders, context, or follow-up details..."
+                    class="min-h-28 w-full resize-y rounded-lg border border-gray-200 bg-white px-3 py-2.5 text-sm leading-6 text-gray-700 outline-none transition placeholder:text-gray-400 focus:border-brand/50 focus:ring-4 focus:ring-brand/10"
+                  ></textarea>
+                  <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    <p class="text-xs leading-5 text-gray-500">
+                      Start a line with “- ” for a bullet. URLs become clickable.
+                    </p>
+                    <p class="text-xs text-gray-500" aria-live="polite">
+                      {{ noteDraft.length }}/2000
+                    </p>
+                  </div>
+                  <div class="mt-3 flex justify-end gap-2">
+                    <button
+                      type="button"
+                      @click="cancelNoteEdit"
+                      :disabled="isSavingNote"
+                      class="min-h-9 rounded-lg px-3 text-xs font-medium text-gray-600 transition hover:bg-white disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      @click="saveTaskNote(task)"
+                      :disabled="isSavingNote || noteDraft.length > 2000"
+                      class="min-h-9 rounded-lg bg-brand px-3.5 text-xs font-semibold text-white shadow-sm transition hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {{ isSavingNote ? 'Saving…' : 'Save note' }}
+                    </button>
+                  </div>
+                </div>
+              </section>
+
               <!-- Due date editor -->
               <div
                 v-if="dueDateEditorId === task.id"
@@ -680,6 +908,22 @@ function isOverdue(task) {
                 placeholder="e.g. Design the landing page"
                 class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none transition-all focus:border-brand/40 focus:ring-4 focus:ring-brand/10"
               />
+            </div>
+            <div>
+              <label
+                class="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-gray-500"
+                for="new-task-notes"
+              >
+                Notes <span class="font-normal normal-case">(optional)</span>
+              </label>
+              <textarea
+                id="new-task-notes"
+                v-model="newTask.notes"
+                maxlength="2000"
+                rows="3"
+                placeholder="Add details or reminders for this task..."
+                class="w-full resize-y rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none transition-all focus:border-brand/40 focus:ring-4 focus:ring-brand/10"
+              ></textarea>
             </div>
             <div>
               <label
