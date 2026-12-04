@@ -206,7 +206,9 @@ export async function createTaskCalendarEvent(task, calendarId = selectedGoogleC
     return event ? { ...event, calendarId } : null
   } catch (error) {
     if (payload.id && /already exists|duplicate/i.test(error.message)) {
-      const existing = await calendarRequest('GET', calendarId, payload.id)
+      const updates = { ...payload }
+      delete updates.id
+      const existing = await calendarRequest('PATCH', calendarId, payload.id, updates)
       return {
         ...existing,
         id: existing?.id || payload.id,
